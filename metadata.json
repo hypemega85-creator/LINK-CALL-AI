@@ -1,0 +1,6 @@
+{
+  "name": "LINK-AI",
+  "description": "Real-time AI voice-calling application with expressive natural conversation.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

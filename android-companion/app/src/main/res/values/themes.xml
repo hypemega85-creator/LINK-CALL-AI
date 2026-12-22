@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.LinkAiCompanion" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#050408</item>
+        <item name="android:statusBarColor">#050408</item>
+        <item name="android:navigationBarColor">#050408</item>
+    </style>
+</resources>
