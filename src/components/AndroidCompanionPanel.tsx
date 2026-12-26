@@ -12,6 +12,7 @@ import {
   Waves,
   Zap,
 } from 'lucide-react';
+import { apiUrl } from '../config/runtimeConfig';
 
 interface FeatureItem {
   id: string;
@@ -59,7 +60,7 @@ export function AndroidCompanionPanel() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/companion/android/manifest')
+    fetch(apiUrl('/api/companion/android/manifest'))
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json() as Promise<CompanionManifest>;
@@ -94,7 +95,7 @@ export function AndroidCompanionPanel() {
         </div>
 
         <a
-          href="/api/companion/android/download"
+          href={apiUrl('/api/companion/android/download')}
           download="elizabeth-android-companion.zip"
           className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#8B5CF6] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#7C3AED]"
         >

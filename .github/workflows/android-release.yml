@@ -1,0 +1,187 @@
+name: Build Android Companion APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "android-companion/**"
+      - ".github/workflows/android-release.yml"
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Release versionName (e.g. 1.0.0)"
+        required: false
+        default: "1.0.0"
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android-companion
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (API 35)
+        uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Resolve release version name
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          INPUT_VER="${{ github.event.inputs.version_name }}"
+          REF_NAME="${{ github.ref_name }}"
+          if [ -n "$INPUT_VER" ]; then
+            APP_VER="$INPUT_VER"
+          elif [[ "$REF_NAME" =~ ^v[0-9] ]]; then
+            APP_VER="${REF_NAME#v}"
+          else
+            APP_VER="1.0.0"
+          fi
+          echo "name=$APP_VER" >> "$GITHUB_OUTPUT"
+          echo "Resolved APP_VERSION_NAME=$APP_VER"
+
+      - name: Configure signing mode (release vs debug)
+        id: keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SET_COUNT=0
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] && SET_COUNT=$((SET_COUNT + 1))
+          [ -n "$KEYSTORE_PASSWORD" ] && SET_COUNT=$((SET_COUNT + 1))
+          [ -n "$KEY_ALIAS" ] && SET_COUNT=$((SET_COUNT + 1))
+          [ -n "$KEY_PASSWORD" ] && SET_COUNT=$((SET_COUNT + 1))
+
+          if [ "$SET_COUNT" -eq 4 ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.jks"
+            if [ ! -s "${RUNNER_TEMP}/release.jks" ]; then
+              echo "::error::Decoded release keystore is empty. Verify ANDROID_KEYSTORE_BASE64."
+              exit 1
+            fi
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "build_type=release" >> "$GITHUB_OUTPUT"
+            echo "expected_package=com.linkai.companion" >> "$GITHUB_OUTPUT"
+            echo "KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
+            echo "::notice::All release signing secrets detected. Building signed release APK."
+          elif [ "$SET_COUNT" -eq 0 ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "build_type=debug" >> "$GITHUB_OUTPUT"
+            echo "expected_package=com.linkai.companion.debug" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release signing secrets not configured. Building debug APK signed with the standard Android debug key for testing."
+          else
+            echo "::error::Partial release signing secrets detected ($SET_COUNT of 4 set). Provide all four: ANDROID_KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD."
+            exit 1
+          fi
+
+      - name: Build APK
+        shell: bash
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          LINKAI_SERVER_URL: ${{ secrets.LINKAI_SERVER_URL }}
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
+            echo "Running: gradle assembleRelease --no-daemon --stacktrace"
+            gradle assembleRelease --no-daemon --stacktrace || {
+              echo "::error::Release APK compilation failed."
+              exit 1
+            }
+          else
+            echo "Running: gradle assembleDebug --no-daemon --stacktrace"
+            gradle assembleDebug --no-daemon --stacktrace || {
+              echo "::error::Debug APK compilation failed."
+              exit 1
+            }
+          fi
+
+      - name: Verify APK package name, signature, and SHA-256 checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_TYPE="${{ steps.keystore.outputs.build_type }}"
+          EXPECTED_PACKAGE="${{ steps.keystore.outputs.expected_package }}"
+          APK_DIR="app/build/outputs/apk/${BUILD_TYPE}"
+          APK_FILE=$(find "$APK_DIR" -maxdepth 1 -name "*.apk" | sort | head -n 1)
+
+          if [ -z "$APK_FILE" ] || [ ! -f "$APK_FILE" ]; then
+            echo "::error::Expected APK was not produced in ${APK_DIR}."
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::ANDROID_HOME / ANDROID_SDK_ROOT is not set."
+            exit 1
+          fi
+          BUILD_TOOLS="${SDK_ROOT}/build-tools/35.0.0"
+
+          BADGING=$("${BUILD_TOOLS}/aapt2" dump badging "$APK_FILE")
+          ACTUAL_PACKAGE=$(echo "$BADGING" | awk -F"'" '/^package: /{print $2; exit}')
+          echo "Detected package: ${ACTUAL_PACKAGE}"
+
+          if [ "$ACTUAL_PACKAGE" != "$EXPECTED_PACKAGE" ]; then
+            echo "::error::Unexpected package name '${ACTUAL_PACKAGE}'. Expected '${EXPECTED_PACKAGE}'."
+            exit 1
+          fi
+
+          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "$APK_FILE"
+
+          APK_BASENAME="$(basename "$APK_FILE")"
+          (cd "$APK_DIR" && sha256sum "$APK_BASENAME" > SHA256SUMS.txt)
+          CHECKSUM=$(cat "${APK_DIR}/SHA256SUMS.txt")
+          echo "SHA-256: ${CHECKSUM}"
+
+          {
+            echo "### LINK-AI Android Companion APK Build"
+            echo "- **Build type:** \`${BUILD_TYPE}\`"
+            echo "- **Signing:** \`$([ "${BUILD_TYPE}" = "release" ] && echo "release keystore" || echo "Android debug key")\`"
+            echo "- **Package name:** \`${ACTUAL_PACKAGE}\`"
+            echo "- **Version:** \`${{ steps.version.outputs.name }}\` (code \`${{ github.run_number }}\`)"
+            echo "- **APK file:** \`${APK_BASENAME}\`"
+            echo "- **SHA-256:** \`${CHECKSUM}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up temporary keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/release.jks"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: link-ai-android-companion-apk
+          if-no-files-found: error
+          path: |
+            android-companion/app/build/outputs/apk/${{ steps.keystore.outputs.build_type }}/*.apk
+            android-companion/app/build/outputs/apk/${{ steps.keystore.outputs.build_type }}/SHA256SUMS.txt
+          retention-days: 30

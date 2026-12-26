@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Elizabeth</string>
+    <string name="call_detector_service_label">WhatsApp Call Detection (Optional)</string>
 </resources>

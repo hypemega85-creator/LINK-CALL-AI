@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiUrl, wsUrl as buildWsUrl } from '../config/runtimeConfig';
 import { Mic, MicOff, Phone, PhoneOff, Volume2, VolumeX } from 'lucide-react';
 import { VoiceAudioEngine } from '../utils/audioEngine';
 import { RingtoneEngine } from '../utils/ringtoneEngine';
@@ -52,7 +53,7 @@ export function CallerTerminal({ lineId }: CallerTerminalProps) {
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/assistant/line/${encodeURIComponent(lineId)}`)
+    fetch(apiUrl(`/api/assistant/line/${encodeURIComponent(lineId)}`))
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled) return;
@@ -126,9 +127,10 @@ export function CallerTerminal({ lineId }: CallerTerminalProps) {
         }
       });
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/assistant-ws?role=caller&lineId=${encodeURIComponent(lineId)}`;
-      const ws = new WebSocket(wsUrl);
+      const targetWsUrl = buildWsUrl(
+        `/assistant-ws?role=caller&lineId=${encodeURIComponent(lineId)}`
+      );
+      const ws = new WebSocket(targetWsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {

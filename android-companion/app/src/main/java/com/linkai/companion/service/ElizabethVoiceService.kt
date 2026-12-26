@@ -1,5 +1,6 @@
 package com.linkai.companion.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,14 +8,20 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.linkai.companion.MainActivity
+import com.linkai.companion.R
 import com.linkai.companion.audio.CompanionAudioRouter
 import com.linkai.companion.data.AudioRoute
 import com.linkai.companion.data.AudioRouteOption
@@ -34,6 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class VoiceServiceSnapshot(
     val isActive: Boolean = false,
@@ -108,12 +116,19 @@ class ElizabethVoiceService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> startSession()
-            ACTION_STOP -> stopSession()
+            ACTION_START -> {
+                if (!startSession()) {
+                    return START_NOT_STICKY
+                }
+            }
+            ACTION_STOP -> {
+                stopSession()
+                return START_NOT_STICKY
+            }
             ACTION_TOGGLE_MUTE -> toggleMute()
             ACTION_INTERRUPT -> {
                 audioRouter.flushPlayback()
-                if (!_snapshot.value.isMuted) {
+                if (!_snapshot.value.isMuted && userWantsActive) {
                     _snapshot.value = _snapshot.value.copy(voiceState = VoiceState.LISTENING)
                 }
             }
@@ -126,21 +141,54 @@ class ElizabethVoiceService : Service() {
                 _snapshot.value = _snapshot.value.copy(activeRoute = route)
             }
         }
-        return START_STICKY
+        return if (userWantsActive) START_STICKY else START_NOT_STICKY
     }
 
-    private fun startSession() {
-        val url = memoryStore.serverUrl
-        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+    private fun startForegroundTyped(notification: Notification, requireMic: Boolean) {
+        val types = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                0
+            }
+            val hasMic = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (requireMic && hasMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                base or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                base
+            }
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, types)
+    }
+
+    private fun startSession(): Boolean {
+        val url = MemoryStore.normalizeServerUrl(memoryStore.serverUrl)
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (url.isEmpty() || !hasMic) {
+            // Satisfy startForegroundService contract on Android 8–15 before stopping
+            runCatching {
+                startForegroundTyped(buildNotification("Setup required"), requireMic = false)
+            }
             _snapshot.value = _snapshot.value.copy(
                 isActive = false,
                 connectionState = ConnectionState.OFFLINE,
                 voiceState = VoiceState.IDLE
             )
-            return
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return false
         }
 
-        if (userWantsActive) return
+        if (userWantsActive) return true
         userWantsActive = true
         reconnectAttempt = 0
         resumptionHandle = null
@@ -148,8 +196,9 @@ class ElizabethVoiceService : Service() {
         lastUserBuffer = ""
         lastAiBuffer = ""
 
-        startForeground(NOTIFICATION_ID, buildNotification("Connecting..."))
+        startForegroundTyped(buildNotification("Connecting..."), requireMic = true)
         acquireWakeLock()
+        audioRouter.requestAudioFocus()
 
         // Prefer Bluetooth headset automatically when connected
         val available = audioRouter.refreshRoutes()
@@ -171,6 +220,7 @@ class ElizabethVoiceService : Service() {
         )
 
         openLiveSocket(isReconnect = false)
+        return true
     }
 
     private fun openLiveSocket(isReconnect: Boolean) {
@@ -192,63 +242,85 @@ class ElizabethVoiceService : Service() {
             autoGreet = !isReconnect,
             listener = object : ElizabethSocketListener {
                 override fun onReady() {
-                    reconnectAttempt = 0
-                    val muted = _snapshot.value.isMuted
-                    audioRouter.setMuted(muted)
-                    val captureStarted = audioRouter.startCapture { chunk ->
-                        wsClient.sendAudioChunk(chunk)
+                    scope.launch {
+                        if (!userWantsActive) return@launch
+                        reconnectAttempt = 0
+                        val muted = _snapshot.value.isMuted
+                        audioRouter.setMuted(muted)
+                        val captureStarted = audioRouter.startCapture { chunk ->
+                            wsClient.sendAudioChunk(chunk)
+                        }
+                        _snapshot.value = _snapshot.value.copy(
+                            connectionState = ConnectionState.CONNECTED,
+                            voiceState = if (muted || !captureStarted) VoiceState.MUTED else VoiceState.LISTENING
+                        )
+                        updateNotification(if (muted) "Muted" else "Listening")
                     }
-                    _snapshot.value = _snapshot.value.copy(
-                        connectionState = ConnectionState.CONNECTED,
-                        voiceState = if (muted || !captureStarted) VoiceState.MUTED else VoiceState.LISTENING
-                    )
-                    updateNotification(if (muted) "Muted" else "Listening")
                 }
 
                 override fun onAudio(base64Pcm24k: String) {
-                    if (!userWantsActive) return
-                    audioRouter.enqueuePcm24k(base64Pcm24k)
-                    if (_snapshot.value.voiceState != VoiceState.SPEAKING) {
-                        _snapshot.value = _snapshot.value.copy(voiceState = VoiceState.SPEAKING)
-                        updateNotification("Speaking")
+                    scope.launch {
+                        if (!userWantsActive) return@launch
+                        audioRouter.enqueuePcm24k(base64Pcm24k)
+                        if (_snapshot.value.voiceState != VoiceState.SPEAKING) {
+                            _snapshot.value = _snapshot.value.copy(voiceState = VoiceState.SPEAKING)
+                            updateNotification("Speaking")
+                        }
                     }
                 }
 
                 override fun onInterrupted() {
-                    // Instant voice interruption: flush speaker buffer immediately
-                    audioRouter.flushPlayback()
-                    val muted = _snapshot.value.isMuted
-                    _snapshot.value = _snapshot.value.copy(
-                        voiceState = if (muted) VoiceState.MUTED else VoiceState.LISTENING
-                    )
-                    updateNotification(if (muted) "Muted" else "Listening")
+                    scope.launch {
+                        if (!userWantsActive) return@launch
+                        // Instant voice interruption: flush speaker buffer immediately
+                        audioRouter.flushPlayback()
+                        val muted = _snapshot.value.isMuted
+                        _snapshot.value = _snapshot.value.copy(
+                            voiceState = if (muted) VoiceState.MUTED else VoiceState.LISTENING
+                        )
+                        updateNotification(if (muted) "Muted" else "Listening")
+                    }
                 }
 
                 override fun onTurnComplete() {
-                    commitTurnBuffers()
-                    val muted = _snapshot.value.isMuted
-                    _snapshot.value = _snapshot.value.copy(
-                        voiceState = if (muted) VoiceState.MUTED else VoiceState.LISTENING
-                    )
-                    updateNotification(if (muted) "Muted" else "Listening")
+                    scope.launch {
+                        if (!userWantsActive) return@launch
+                        commitTurnBuffers()
+                        val muted = _snapshot.value.isMuted
+                        _snapshot.value = _snapshot.value.copy(
+                            voiceState = if (muted) VoiceState.MUTED else VoiceState.LISTENING
+                        )
+                        updateNotification(if (muted) "Muted" else "Listening")
+                    }
                 }
 
                 override fun onResumptionHandle(handle: String) {
-                    resumptionHandle = handle
+                    scope.launch {
+                        if (!userWantsActive) return@launch
+                        resumptionHandle = handle
+                    }
                 }
 
                 override fun onInputTranscript(text: String) {
-                    lastUserBuffer = "$lastUserBuffer $text".trim().takeLast(240)
+                    scope.launch {
+                        if (!userWantsActive) return@launch
+                        lastUserBuffer = "$lastUserBuffer $text".trim().takeLast(240)
+                    }
                 }
 
                 override fun onOutputTranscript(text: String) {
-                    lastAiBuffer = "$lastAiBuffer $text".trim().takeLast(240)
+                    scope.launch {
+                        if (!userWantsActive) return@launch
+                        lastAiBuffer = "$lastAiBuffer $text".trim().takeLast(240)
+                    }
                 }
 
                 override fun onDisconnected(reason: String) {
-                    if (!userWantsActive) return
-                    commitTurnBuffers()
-                    scheduleReconnect()
+                    scope.launch {
+                        if (!userWantsActive) return@launch
+                        commitTurnBuffers()
+                        scheduleReconnect()
+                    }
                 }
             }
         )
@@ -298,16 +370,11 @@ class ElizabethVoiceService : Service() {
         reconnectJob?.cancel()
         commitTurnBuffers()
 
-        val savedUrl = memoryStore.serverUrl
+        val savedUrl = MemoryStore.normalizeServerUrl(memoryStore.serverUrl)
         val turnsSnapshot = transcript.toList()
         val prevMemories = memoryStore.getMemories()
-        if (savedUrl.isNotBlank() && turnsSnapshot.isNotEmpty()) {
-            scope.launch {
-                val updated = wsClient.extractMemories(savedUrl, turnsSnapshot, prevMemories)
-                memoryStore.saveMemories(updated)
-            }
-        }
 
+        // Immediately release live voice, socket, and audio hardware so UI stops instantly
         wsClient.sendEnd()
         wsClient.disconnect()
         audioRouter.stopCapture()
@@ -321,8 +388,24 @@ class ElizabethVoiceService : Service() {
             voiceState = VoiceState.IDLE,
             audioLevel = 0f
         )
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+
+        if (savedUrl.isNotEmpty() && turnsSnapshot.isNotEmpty()) {
+            scope.launch {
+                val updated = withTimeoutOrNull(4500L) {
+                    wsClient.extractMemories(savedUrl, turnsSnapshot, prevMemories)
+                }
+                if (updated != null) {
+                    memoryStore.saveMemories(updated)
+                }
+                if (!userWantsActive) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        } else {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun commitTurnBuffers() {
@@ -412,7 +495,7 @@ class ElizabethVoiceService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Elizabeth")
             .setContentText(statusText)
             .setContentIntent(openIntent)
@@ -425,7 +508,8 @@ class ElizabethVoiceService : Service() {
     override fun onDestroy() {
         userWantsActive = false
         reconnectJob?.cancel()
-        networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
+        networkCallback?.let { runCatching { connectivityManager?.unregisterNetworkCallback(it) } }
+        networkCallback = null
         wsClient.disconnect()
         audioRouter.release()
         releaseWakeLock()

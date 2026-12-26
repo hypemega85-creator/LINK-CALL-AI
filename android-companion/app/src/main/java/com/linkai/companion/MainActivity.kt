@@ -3,17 +3,22 @@ package com.linkai.companion
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.core.content.ContextCompat
 import com.linkai.companion.data.AudioRoute
 import com.linkai.companion.data.ElizabethUiState
 import com.linkai.companion.data.MemoryStore
+import com.linkai.companion.data.WhatsAppCallStatus
 import com.linkai.companion.service.ElizabethVoiceService
+import com.linkai.companion.service.WhatsAppCallDetectorService
 import com.linkai.companion.ui.CompanionScreen
 
 class MainActivity : ComponentActivity() {
@@ -35,15 +40,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         val store = MemoryStore(this)
 
         setContent {
             val tick = permTick.intValue
             val svc by ElizabethVoiceService.snapshot.collectAsState()
+            val detectedWhatsAppCall by WhatsAppCallDetectorService.callState.collectAsState()
 
             var serverUrl by remember { mutableStateOf(store.serverUrl) }
             var userName by remember { mutableStateOf(store.userName) }
             var memoryCount by remember { mutableIntStateOf(store.getMemories().size) }
+            var callDetectionEnabled by remember { mutableStateOf(store.callDetectionEnabled) }
+            var openSettingsSignal by remember { mutableIntStateOf(0) }
+            var settingsError by remember { mutableStateOf<String?>(null) }
 
             LaunchedEffect(svc.isActive) {
                 memoryCount = store.getMemories().size
@@ -60,6 +73,9 @@ class MainActivity : ComponentActivity() {
                     hasPermission(Manifest.permission.POST_NOTIFICATIONS)
                 } else true
             }
+            val hasListenerAccess = remember(tick) {
+                WhatsAppCallDetectorService.isNotificationAccessGranted(this)
+            }
 
             val uiState = ElizabethUiState(
                 serverUrl = serverUrl,
@@ -75,14 +91,26 @@ class MainActivity : ComponentActivity() {
                 audioLevel = svc.audioLevel,
                 hasMicPermission = hasMic,
                 hasBluetoothPermission = hasBt,
-                hasNotificationPermission = hasNotif
+                hasNotificationPermission = hasNotif,
+                callDetectionEnabled = callDetectionEnabled,
+                hasNotificationListenerAccess = hasListenerAccess,
+                whatsAppCallStatus = if (callDetectionEnabled && hasListenerAccess) {
+                    detectedWhatsAppCall
+                } else {
+                    WhatsAppCallStatus.NONE
+                }
             )
 
             CompanionScreen(
                 state = uiState,
+                openSettingsSignal = openSettingsSignal,
+                settingsError = settingsError,
                 onToggleSession = {
                     if (svc.isActive) {
                         launchServiceAction(ElizabethVoiceService.ACTION_STOP)
+                    } else if (MemoryStore.normalizeServerUrl(serverUrl).isEmpty()) {
+                        settingsError = "Enter your HTTPS LINK-AI server URL to connect."
+                        openSettingsSignal++
                     } else if (!hasMic) {
                         pendingStartAfterPerm = true
                         requestRuntimePermissions()
@@ -109,14 +137,32 @@ class MainActivity : ComponentActivity() {
                     startService(intent)
                 },
                 onSaveSettings = { url, name ->
-                    store.serverUrl = url
-                    store.userName = name
-                    serverUrl = store.serverUrl
-                    userName = store.userName
+                    val normalized = if (url.isBlank()) "" else MemoryStore.normalizeServerUrl(url)
+                    if (url.isNotBlank() && normalized.isEmpty()) {
+                        settingsError = "Use a valid HTTPS URL (e.g. https://link-ai.example.com)."
+                        false
+                    } else {
+                        settingsError = null
+                        store.serverUrl = normalized
+                        store.userName = name
+                        serverUrl = store.serverUrl
+                        userName = store.userName
+                        true
+                    }
                 },
                 onClearMemories = {
                     store.clearMemories()
                     memoryCount = 0
+                },
+                onToggleCallDetection = { enabled ->
+                    store.callDetectionEnabled = enabled
+                    callDetectionEnabled = enabled
+                    if (!enabled) {
+                        WhatsAppCallDetectorService.clearDetectedState()
+                    }
+                },
+                onOpenNotificationAccess = {
+                    WhatsAppCallDetectorService.openNotificationAccessSettings(this)
                 }
             )
         }

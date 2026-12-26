@@ -1,4 +1,5 @@
 import { ENVIRONMENT_MAP, type EnvironmentId } from '../config/environments';
+import { apiUrl } from '../config/runtimeConfig';
 
 export type EnvironmentCueType =
   | 'footsteps_approach'
@@ -523,7 +524,7 @@ export class EnvironmentAudioEngine {
     try {
       const qs = new URLSearchParams({ envId });
       if (exclude.length > 0) qs.set('exclude', exclude.join(','));
-      const res = await fetch(`/api/environment-chatter?${qs.toString()}`, {
+      const res = await fetch(apiUrl(`/api/environment-chatter?${qs.toString()}`), {
         signal,
       });
       if (res.ok) {
@@ -716,7 +717,7 @@ export class EnvironmentAudioEngine {
     this.stopAllChatterPlayback();
     const token = this.chatterLoopToken;
 
-    void fetch('/api/environment-chatter/warmup', {
+    void fetch(apiUrl('/api/environment-chatter/warmup'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ environmentId: envId }),

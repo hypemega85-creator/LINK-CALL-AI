@@ -11,8 +11,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.Call
@@ -20,8 +22,11 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,10 +39,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.linkai.companion.BuildConfig
 import com.linkai.companion.data.AudioRoute
 import com.linkai.companion.data.ConnectionState
 import com.linkai.companion.data.ElizabethUiState
 import com.linkai.companion.data.VoiceState
+import com.linkai.companion.data.WhatsAppCallStatus
 
 private val BgBlack = Color(0xFF050408)
 private val SurfaceDark = Color(0xFF100C1A)
@@ -50,18 +57,46 @@ private val RedEnd = Color(0xFFEF4444)
 private val GreenLive = Color(0xFF10B981)
 private val AmberWarn = Color(0xFFF59E0B)
 
+private val LinkAiDarkColorScheme = darkColorScheme(
+    primary = PurpleCore,
+    onPrimary = Color.White,
+    secondary = PurpleGlow,
+    onSecondary = Color.White,
+    background = BgBlack,
+    onBackground = Color.White,
+    surface = SurfaceDark,
+    onSurface = Color.White,
+    surfaceVariant = Color(0xFF1A1429),
+    onSurfaceVariant = TextMuted,
+    outline = Color(0x33FFFFFF),
+    error = RedEnd,
+    onError = Color.White
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CompanionScreen(
     state: ElizabethUiState,
+    openSettingsSignal: Int = 0,
+    settingsError: String? = null,
     onToggleSession: () -> Unit,
     onToggleMute: () -> Unit,
     onInterrupt: () -> Unit,
     onCycleRoute: () -> Unit,
-    onSaveSettings: (String, String) -> Unit,
-    onClearMemories: () -> Unit
+    onSaveSettings: (String, String) -> Boolean,
+    onClearMemories: () -> Unit,
+    onToggleCallDetection: (Boolean) -> Unit,
+    onOpenNotificationAccess: () -> Unit
 ) {
     var showSettings by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openSettingsSignal) {
+        if (openSettingsSignal > 0) {
+            showSettings = true
+        }
+    }
+
+    MaterialTheme(colorScheme = LinkAiDarkColorScheme) {
 
     val statusDotColor = when (state.connectionState) {
         ConnectionState.CONNECTED -> GreenLive
@@ -119,54 +154,144 @@ fun CompanionScreen(
             )
             .systemBarsPadding()
     ) {
-        // Minimal Top Header
-        Row(
+        // Top Header + Optional WhatsApp Call Status Banner
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
                 .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "ELIZABETH",
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 2.4.sp
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusDotColor)
-                    )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = connectionLabel,
-                        color = TextMuted,
-                        fontSize = 12.sp
+                        text = "ELIZABETH",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 2.4.sp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                        )
+                        Text(
+                            text = connectionLabel,
+                            color = TextMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { showSettings = true },
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.06f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        tint = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            IconButton(
-                onClick = { showSettings = true },
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.06f))
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Settings",
-                    tint = Color.White.copy(alpha = 0.8f),
-                    modifier = Modifier.size(20.dp)
-                )
+            if (state.whatsAppCallStatus != WhatsAppCallStatus.NONE) {
+                val isIncoming = state.whatsAppCallStatus == WhatsAppCallStatus.INCOMING
+                val bannerColor = if (isIncoming) AmberWarn else GreenLive
+
+                Surface(
+                    color = bannerColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = 1.dp,
+                            color = bannerColor.copy(alpha = 0.4f),
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhoneInTalk,
+                                contentDescription = null,
+                                tint = bannerColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (isIncoming) {
+                                        "INCOMING WHATSAPP CALL"
+                                    } else {
+                                        "WHATSAPP CALL ACTIVE"
+                                    },
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.9.sp
+                                )
+                                Text(
+                                    text = if (isIncoming) {
+                                        "Answer in WhatsApp · Status only"
+                                    } else {
+                                        "Compatible mic mode · No call audio"
+                                    },
+                                    color = TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+
+                        if (!isIncoming) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = onToggleSession,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (state.isActive) RedEnd else PurpleCore
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (state.isActive) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (state.isActive) "STOP AI" else "START AI",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -301,7 +426,7 @@ fun CompanionScreen(
             ) {
                 Icon(
                     imageVector = if (state.isActive) Icons.Rounded.CallEnd else Icons.Rounded.Call,
-                    contentDescription = if (state.isActive) "End" else "Start",
+                    contentDescription = if (state.isActive) "Stop AI" else "Start AI",
                     tint = Color.White,
                     modifier = Modifier.size(30.dp)
                 )
@@ -344,6 +469,7 @@ fun CompanionScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 22.dp)
                     .padding(bottom = 30.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -353,7 +479,12 @@ fun CompanionScreen(
                 OutlinedTextField(
                     value = urlDraft,
                     onValueChange = { urlDraft = it },
-                    label = { Text("Server URL") },
+                    label = { Text("Server URL (HTTPS)") },
+                    placeholder = { Text("https://your-linkai-domain.com") },
+                    isError = !settingsError.isNullOrBlank(),
+                    supportingText = if (!settingsError.isNullOrBlank()) {
+                        { Text(settingsError, color = RedEnd, fontSize = 11.sp) }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
@@ -367,6 +498,89 @@ fun CompanionScreen(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
                 )
+
+                // Optional WhatsApp Call Detection (status only, transparent consent)
+                Surface(
+                    color = Color.White.copy(alpha = 0.04f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = PurpleGlow,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "WhatsApp Call Detection",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Switch(
+                                checked = state.callDetectionEnabled,
+                                onCheckedChange = onToggleCallDetection,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = PurpleCore
+                                )
+                            )
+                        }
+
+                        Text(
+                            text = "Optional. Detects incoming and active WhatsApp call status only—never reads private messages or grants call audio access.",
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (state.hasNotificationListenerAccess) {
+                                    "Notification access: Granted"
+                                } else {
+                                    "Notification access: Off"
+                                },
+                                color = if (state.hasNotificationListenerAccess) GreenLive else AmberWarn,
+                                fontSize = 12.sp
+                            )
+                            TextButton(onClick = onOpenNotificationAccess) {
+                                Text(
+                                    text = if (state.hasNotificationListenerAccess) "Manage" else "Allow",
+                                    color = PurpleGlow,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Android blocks direct third-party WhatsApp call audio capture and mic injection. START AI uses compatible mic/speaker routing with your consent.",
+                            color = Color.White.copy(alpha = 0.48f),
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -387,8 +601,9 @@ fun CompanionScreen(
 
                 Button(
                     onClick = {
-                        onSaveSettings(urlDraft.trim(), nameDraft.trim())
-                        showSettings = false
+                        if (onSaveSettings(urlDraft.trim(), nameDraft.trim())) {
+                            showSettings = false
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = PurpleCore),
                     shape = RoundedCornerShape(14.dp),
@@ -398,7 +613,15 @@ fun CompanionScreen(
                 ) {
                     Text("Save", fontWeight = FontWeight.SemiBold)
                 }
+
+                Text(
+                    text = "Version ${BuildConfig.VERSION_NAME} · ${BuildConfig.APPLICATION_ID}",
+                    color = Color.White.copy(alpha = 0.36f),
+                    fontSize = 11.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
             }
         }
+    }
     }
 }

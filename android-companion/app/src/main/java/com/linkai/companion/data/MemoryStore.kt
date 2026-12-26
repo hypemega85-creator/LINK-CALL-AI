@@ -1,8 +1,10 @@
 package com.linkai.companion.data
 
 import android.content.Context
+import android.net.Uri
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.linkai.companion.BuildConfig
 import org.json.JSONArray
 
 /**
@@ -11,9 +13,19 @@ import org.json.JSONArray
  */
 class MemoryStore(context: Context) {
 
-    private val prefs = EncryptedSharedPreferences.create(
+    private val prefs = createEncryptedPrefs(context)
+
+    private fun createEncryptedPrefs(context: Context) = try {
+        buildEncryptedPrefs(context)
+    } catch (_: Exception) {
+        // Recover cleanly if the Android Keystore key was invalidated on reinstall/restore
+        runCatching { context.deleteSharedPreferences(PREFS_NAME) }
+        buildEncryptedPrefs(context)
+    }
+
+    private fun buildEncryptedPrefs(context: Context) = EncryptedSharedPreferences.create(
         context,
-        "elizabeth_companion_prefs",
+        PREFS_NAME,
         MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build(),
@@ -22,9 +34,15 @@ class MemoryStore(context: Context) {
     )
 
     var serverUrl: String
-        get() = prefs.getString(KEY_SERVER_URL, "") ?: ""
+        get() {
+            val saved = prefs.getString(KEY_SERVER_URL, null)
+                ?.takeIf { it.isNotBlank() }
+                ?: BuildConfig.DEFAULT_SERVER_URL
+            return normalizeServerUrl(saved)
+        }
         set(value) {
-            prefs.edit().putString(KEY_SERVER_URL, value.trim().trimEnd('/')).apply()
+            val normalized = normalizeServerUrl(value)
+            prefs.edit().putString(KEY_SERVER_URL, normalized).apply()
         }
 
     var userName: String
@@ -55,14 +73,43 @@ class MemoryStore(context: Context) {
         prefs.edit().putString(KEY_MEMORIES, arr.toString()).apply()
     }
 
+    var callDetectionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CALL_DETECTION_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CALL_DETECTION_ENABLED, value).apply()
+        }
+
     fun clearMemories() {
         prefs.edit().remove(KEY_MEMORIES).apply()
     }
 
     companion object {
+        private const val PREFS_NAME = "elizabeth_companion_prefs"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_MEMORIES = "user_memories"
         private const val KEY_ROUTE = "preferred_route"
+        private const val KEY_CALL_DETECTION_ENABLED = "call_detection_enabled"
+
+        /**
+         * Normalizes user-supplied server URLs to HTTPS origin format.
+         * Returns "" if blank, non-HTTPS, or missing a valid host.
+         */
+        fun normalizeServerUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return ""
+            if (trimmed.startsWith("http://", ignoreCase = true)) return ""
+            val withScheme = if (trimmed.startsWith("https://", ignoreCase = true)) {
+                "https://" + trimmed.substring(8)
+            } else {
+                "https://$trimmed"
+            }
+            val parsed = runCatching { Uri.parse(withScheme) }.getOrNull() ?: return ""
+            val host = parsed.host?.trim().orEmpty()
+            if (parsed.scheme != "https" || host.isEmpty() || !host.contains('.')) {
+                return ""
+            }
+            return withScheme.trimEnd('/')
+        }
     }
 }

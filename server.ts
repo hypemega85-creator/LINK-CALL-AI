@@ -52,7 +52,48 @@ function extractTokenHeader(req: express.Request): string | null {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader(
+      'Permissions-Policy',
+      'microphone=(self), notifications=(self), autoplay=(self)'
+    );
+    if (process.env.NODE_ENV === 'production' && req.secure) {
+      res.setHeader(
+        'Strict-Transport-Security',
+        'max-age=63072000; includeSubDomains; preload'
+      );
+    }
+
+    const origin = req.header('origin');
+    if (origin && allowedOrigins.length > 0 && allowedOrigins.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader(
+        'Access-Control-Allow-Methods',
+        'GET,POST,PUT,DELETE,OPTIONS'
+      );
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Assistant-Token'
+      );
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '512kb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -755,8 +796,26 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (
+            filePath.endsWith(`${path.sep}sw.js`) ||
+            filePath.endsWith(`${path.sep}index.html`) ||
+            filePath.endsWith(`${path.sep}manifest.webmanifest`)
+          ) {
+            res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+          }
+        },
+      })
+    );
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API route not found.' });
+        return;
+      }
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
         res.sendFile(indexFile);
@@ -766,8 +825,25 @@ async function startServer() {
     });
   }
 
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      const message =
+        err instanceof Error && process.env.NODE_ENV !== 'production'
+          ? err.message
+          : 'Internal server error.';
+      if (!res.headersSent) {
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
   server.listen(SERVER_CONFIG.port, SERVER_CONFIG.host, () => {
-    console.log(`LINK-AI server listening on http://localhost:${SERVER_CONFIG.port}`);
+    console.log(`LINK-AI server listening on port ${SERVER_CONFIG.port}`);
     if (
       process.env.GEMINI_API_KEY &&
       process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
@@ -777,6 +853,24 @@ async function startServer() {
       }, 1500);
     }
   });
+
+  const gracefulShutdown = () => {
+    for (const client of wss.clients) {
+      client.close(1001, 'Server restarting');
+    }
+    for (const client of assistantWss.clients) {
+      client.close(1001, 'Server restarting');
+    }
+    wss.close();
+    assistantWss.close();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.once('SIGTERM', gracefulShutdown);
+  process.once('SIGINT', gracefulShutdown);
 }
 
 void startServer();

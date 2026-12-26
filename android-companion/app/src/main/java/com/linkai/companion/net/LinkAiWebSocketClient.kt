@@ -37,6 +37,17 @@ class LinkAiWebSocketClient(
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 ) {
+    private val apiHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .pingInterval(0, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    @Volatile
     private var webSocket: WebSocket? = null
 
     fun connect(
@@ -50,18 +61,24 @@ class LinkAiWebSocketClient(
     ) {
         disconnect()
         val cleanBase = serverUrl.trim().trimEnd('/')
-        val wsBase = when {
-            cleanBase.startsWith("https://") -> "wss://" + cleanBase.removePrefix("https://")
-            cleanBase.startsWith("http://") -> "ws://" + cleanBase.removePrefix("http://")
-            else -> "wss://$cleanBase"
+        if (!cleanBase.startsWith("https://")) {
+            listener.onDisconnected("HTTPS server URL required")
+            return
+        }
+        val wsBase = "wss://" + cleanBase.removePrefix("https://")
+
+        val request = try {
+            Request.Builder()
+                .url("$wsBase/live")
+                .build()
+        } catch (e: IllegalArgumentException) {
+            listener.onDisconnected(e.message ?: "Invalid server URL")
+            return
         }
 
-        val request = Request.Builder()
-            .url("$wsBase/live")
-            .build()
-
-        webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
+        val socket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (this@LinkAiWebSocketClient.webSocket !== webSocket) return
                 val startPayload = JSONObject().apply {
                     put("type", "start")
                     put("voiceName", "en-us-tavi")
@@ -79,10 +96,11 @@ class LinkAiWebSocketClient(
                         put("resumeContext", resumeContext)
                     }
                 }
-                webSocket.send(startPayload.toString())
+                runCatching { webSocket.send(startPayload.toString()) }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (this@LinkAiWebSocketClient.webSocket !== webSocket) return
                 val json = runCatching { JSONObject(text) }.getOrNull() ?: return
                 when (json.optString("type")) {
                     "ready" -> listener.onReady()
@@ -105,37 +123,49 @@ class LinkAiWebSocketClient(
                         if (piece.isNotBlank()) listener.onOutputTranscript(piece)
                     }
                     "closed", "error" -> {
-                        listener.onDisconnected(json.optString("reason", json.optString("message", "Disconnected")))
+                        listener.onDisconnected(
+                            json.optString("reason", json.optString("message", "Disconnected"))
+                        )
                     }
                 }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (this@LinkAiWebSocketClient.webSocket !== webSocket) return
                 listener.onDisconnected(t.message ?: "Connection lost")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (this@LinkAiWebSocketClient.webSocket !== webSocket) return
                 listener.onDisconnected(reason.ifBlank { "Closed" })
             }
         })
+        webSocket = socket
     }
 
     fun sendAudioChunk(base64Pcm16k: String) {
-        webSocket?.send(
-            JSONObject()
-                .put("type", "audio")
-                .put("data", base64Pcm16k)
-                .toString()
-        )
+        val current = webSocket ?: return
+        runCatching {
+            current.send(
+                JSONObject()
+                    .put("type", "audio")
+                    .put("data", base64Pcm16k)
+                    .toString()
+            )
+        }
     }
 
     fun sendEnd() {
-        webSocket?.send(JSONObject().put("type", "end").toString())
+        val current = webSocket ?: return
+        runCatching {
+            current.send(JSONObject().put("type", "end").toString())
+        }
     }
 
     fun disconnect() {
-        webSocket?.close(1000, "Done")
+        val previous = webSocket
         webSocket = null
+        runCatching { previous?.close(1000, "Done") }
     }
 
     suspend fun extractMemories(
@@ -144,8 +174,9 @@ class LinkAiWebSocketClient(
         existingMemories: List<String>
     ): List<String> = withContext(Dispatchers.IO) {
         if (transcript.isEmpty()) return@withContext existingMemories
+        val cleanBase = serverUrl.trim().trimEnd('/')
+        if (!cleanBase.startsWith("https://")) return@withContext existingMemories
         try {
-            val cleanBase = serverUrl.trim().trimEnd('/')
             val turnsArr = JSONArray()
             transcript.takeLast(30).forEach { t ->
                 turnsArr.put(
@@ -163,7 +194,7 @@ class LinkAiWebSocketClient(
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
 
-            httpClient.newCall(request).execute().use { res ->
+            apiHttpClient.newCall(request).execute().use { res ->
                 if (!res.isSuccessful) return@withContext existingMemories
                 val body = res.body?.string().orEmpty()
                 val arr = JSONObject(body).optJSONArray("memories") ?: return@withContext existingMemories

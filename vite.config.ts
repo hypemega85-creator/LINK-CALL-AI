@@ -21,6 +21,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'offline.html',
         ],
         manifest: {
           id: '/',
@@ -30,6 +31,8 @@ export default defineConfig(() => {
           theme_color: '#050408',
           background_color: '#050408',
           display: 'standalone',
+          orientation: 'portrait',
+          categories: ['productivity', 'utilities'],
           start_url: '/',
           scope: '/',
           icons: [

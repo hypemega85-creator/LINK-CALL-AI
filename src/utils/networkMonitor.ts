@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiUrl } from '../config/runtimeConfig';
 import type { ConnectionMode } from '../types/call';
 
 const PROBE_INTERVAL_ONLINE_MS = 15_000;
@@ -14,7 +15,7 @@ export async function probeServerConnectivity(): Promise<boolean> {
   const timeout = window.setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
 
   try {
-    const res = await fetch(`/api/health?t=${Date.now()}`, {
+    const res = await fetch(apiUrl(`/api/health?t=${Date.now()}`), {
       method: 'GET',
       cache: 'no-store',
       signal: controller.signal,

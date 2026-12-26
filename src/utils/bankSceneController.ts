@@ -1,6 +1,7 @@
 import type { VoiceAudioEngine } from './audioEngine';
 import type { EnvironmentAudioEngine } from './environmentAudioEngine';
 import type { EnvironmentId } from '../config/environments';
+import { apiUrl } from '../config/runtimeConfig';
 
 export interface BankSceneCallbacks {
   getVoiceId: () => string;
@@ -175,7 +176,7 @@ export class BankSceneController {
       await this.envAudio.initOnUserGesture();
       if (abort.signal.aborted) return;
 
-      const response = await fetch('/api/bank-scene/stream', {
+      const response = await fetch(apiUrl('/api/bank-scene/stream'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

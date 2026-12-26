@@ -4,6 +4,7 @@ import type {
   EnvironmentCueType,
 } from './environmentAudioEngine';
 import type { EnvironmentId } from '../config/environments';
+import { apiUrl } from '../config/runtimeConfig';
 
 export type RequestedCharacterRole =
   | 'auto'
@@ -222,7 +223,7 @@ export class EnvironmentSceneController {
       await this.envAudio.initOnUserGesture();
       if (abort.signal.aborted) return;
 
-      const response = await fetch('/api/environment-scene/stream', {
+      const response = await fetch(apiUrl('/api/environment-scene/stream'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

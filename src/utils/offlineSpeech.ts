@@ -1,4 +1,5 @@
 import { ENVIRONMENT_MAP, type EnvironmentId } from '../config/environments';
+import { apiUrl } from '../config/runtimeConfig';
 import {
   ENGLISH_LOCALE,
   isEnglishLangTag,
@@ -449,7 +450,7 @@ export class OfflineSpeechEngine {
         return true;
       }
 
-      const response = await fetch('/api/tts/stream', {
+      const response = await fetch(apiUrl('/api/tts/stream'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

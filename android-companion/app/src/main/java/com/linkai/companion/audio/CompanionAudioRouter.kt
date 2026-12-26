@@ -5,6 +5,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -46,6 +47,7 @@ class CompanionAudioRouter(
     private var noiseSuppressor: NoiseSuppressor? = null
     private var captureJob: Job? = null
     private var deviceCallback: AudioDeviceCallback? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     @Volatile
     private var muted: Boolean = false
@@ -84,8 +86,33 @@ class CompanionAudioRouter(
 
     fun stopDeviceMonitoring() {
         deviceCallback?.let {
-            audioManager.unregisterAudioDeviceCallback(it)
+            runCatching { audioManager.unregisterAudioDeviceCallback(it) }
             deviceCallback = null
+        }
+    }
+
+    fun requestAudioFocus(): Boolean {
+        if (audioFocusRequest != null) return true
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAcceptsDelayedFocusGain(false)
+            .build()
+        val granted = audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (granted) {
+            audioFocusRequest = req
+        }
+        return granted
+    }
+
+    private fun abandonAudioFocus() {
+        audioFocusRequest?.let {
+            runCatching { audioManager.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
         }
     }
 
@@ -230,21 +257,25 @@ class CompanionAudioRouter(
         try {
             val bytes = Base64.decode(base64Pcm, Base64.NO_WRAP)
             if (bytes.isNotEmpty() && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                track.write(bytes, 0, bytes.size, AudioTrack.WRITE_NON_BLOCKING)
-                onLevelChanged(computeRmsLevel(bytes, bytes.size).coerceIn(0.18f, 1f))
+                val written = track.write(bytes, 0, bytes.size, AudioTrack.WRITE_NON_BLOCKING)
+                if (written > 0) {
+                    onLevelChanged(computeRmsLevel(bytes, written).coerceIn(0.18f, 1f))
+                }
             }
-        } catch (_: IllegalArgumentException) {
-            // ignore malformed audio packet
+        } catch (_: Exception) {
+            // ignore malformed audio packet or disposed track
         }
     }
 
     /** Instant barge-in flush stops Elizabeth's playback within milliseconds. */
     fun flushPlayback() {
         audioTrack?.let {
-            if (it.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                it.pause()
-                it.flush()
-                it.play()
+            runCatching {
+                if (it.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    it.pause()
+                    it.flush()
+                    it.play()
+                }
             }
         }
         onLevelChanged(0f)
@@ -310,7 +341,12 @@ class CompanionAudioRouter(
         captureJob = scope.launch(Dispatchers.IO) {
             val pcmBuf = ByteArray(CHUNK_SAMPLES * 2)
             while (isActive) {
-                val read = record.read(pcmBuf, 0, pcmBuf.size)
+                val read = runCatching { record.read(pcmBuf, 0, pcmBuf.size) }
+                    .getOrDefault(AudioRecord.ERROR_INVALID_OPERATION)
+                if (read < 0) {
+                    // Stop loop cleanly if hardware mic becomes unavailable
+                    break
+                }
                 if (read > 0 && !muted) {
                     val rms = computeRmsLevel(pcmBuf, read)
                     onLevelChanged(rms)
@@ -340,18 +376,16 @@ class CompanionAudioRouter(
     fun stopCapture() {
         captureJob?.cancel()
         captureJob = null
-        echoCanceler?.release()
+        runCatching { echoCanceler?.release() }
         echoCanceler = null
-        noiseSuppressor?.release()
+        runCatching { noiseSuppressor?.release() }
         noiseSuppressor = null
         audioRecord?.let {
-            try {
+            runCatching {
                 if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                     it.stop()
                 }
                 it.release()
-            } catch (_: Exception) {
-                // ignore
             }
         }
         audioRecord = null
@@ -361,21 +395,18 @@ class CompanionAudioRouter(
         stopCapture()
         stopPlayback()
         stopDeviceMonitoring()
+        abandonAudioFocus()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                audioManager.clearCommunicationDevice()
-            } catch (_: Exception) {
-                // ignore
-            }
+            runCatching { audioManager.clearCommunicationDevice() }
         } else {
             @Suppress("DEPRECATION")
-            audioManager.stopBluetoothSco()
-            @Suppress("DEPRECATION")
-            audioManager.isBluetoothScoOn = false
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
+            runCatching {
+                audioManager.stopBluetoothSco()
+                audioManager.isBluetoothScoOn = false
+                audioManager.isSpeakerphoneOn = false
+            }
         }
-        audioManager.mode = AudioManager.MODE_NORMAL
+        runCatching { audioManager.mode = AudioManager.MODE_NORMAL }
         onLevelChanged(0f)
     }
 }

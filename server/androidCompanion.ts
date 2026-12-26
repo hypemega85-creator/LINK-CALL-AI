@@ -52,6 +52,12 @@ export const ANDROID_COMPANION_FEATURES: CompanionFeatureItem[] = [
     detail:
       'Uses Elizabeth’s voice, personality, bank office context, and persistent local memory.',
   },
+  {
+    id: 'whatsapp_call_detection',
+    label: 'Call Detection (Optional)',
+    detail:
+      'Opt-in NotificationListenerService shows incoming/active WhatsApp call status only—never reads private messages or bypasses Android audio limits.',
+  },
 ];
 
 function collectFiles(dir: string, relBase = ''): CompanionFileEntry[] {

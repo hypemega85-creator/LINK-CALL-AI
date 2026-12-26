@@ -32,6 +32,12 @@ data class TranscriptTurn(
     val text: String
 )
 
+enum class WhatsAppCallStatus {
+    NONE,
+    INCOMING,
+    ACTIVE
+}
+
 data class ElizabethUiState(
     val serverUrl: String = "",
     val userName: String = "",
@@ -47,5 +53,8 @@ data class ElizabethUiState(
     val hasMicPermission: Boolean = false,
     val hasBluetoothPermission: Boolean = false,
     val hasNotificationPermission: Boolean = false,
+    val callDetectionEnabled: Boolean = false,
+    val hasNotificationListenerAccess: Boolean = false,
+    val whatsAppCallStatus: WhatsAppCallStatus = WhatsAppCallStatus.NONE,
     val statusHint: String = "Tap to talk"
 )

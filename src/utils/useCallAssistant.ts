@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiUrl, wsUrl as buildWsUrl } from '../config/runtimeConfig';
 import type {
   ActiveAssistantCall,
   AssistantBootstrapPayload,
@@ -360,7 +361,7 @@ export function useCallAssistant(options: {
       if (tokenRef.current) {
         headers['x-assistant-token'] = tokenRef.current;
       }
-      const res = await fetch('/api/assistant/bootstrap', { headers });
+      const res = await fetch(apiUrl('/api/assistant/bootstrap'), { headers });
       if (!res.ok) throw new Error('Unable to initialize call assistant.');
       const data = (await res.json()) as AssistantBootstrapPayload & {
         initialBridgeSecret?: string;
@@ -391,9 +392,10 @@ export function useCallAssistant(options: {
         reconnectTimerRef.current = null;
       }
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/assistant-ws?role=owner&token=${encodeURIComponent(tokenRef.current)}`;
-      const ws = new WebSocket(wsUrl);
+      const targetWsUrl = buildWsUrl(
+        `/assistant-ws?role=owner&token=${encodeURIComponent(tokenRef.current)}`
+      );
+      const ws = new WebSocket(targetWsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -601,7 +603,7 @@ export function useCallAssistant(options: {
       patch: Partial<AssistantSettings> & { rotateBridgeSecret?: boolean }
     ) => {
       if (!tokenRef.current) return;
-      const res = await fetch('/api/assistant/settings', {
+      const res = await fetch(apiUrl('/api/assistant/settings'), {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -626,7 +628,9 @@ export function useCallAssistant(options: {
 
   const deleteCallRecord = useCallback(async (id: string) => {
     if (!tokenRef.current) return;
-    const res = await fetch(`/api/assistant/calls/${encodeURIComponent(id)}`, {
+    const res = await fetch(
+      apiUrl(`/api/assistant/calls/${encodeURIComponent(id)}`),
+      {
       method: 'DELETE',
       headers: { 'x-assistant-token': tokenRef.current },
     });
@@ -638,7 +642,7 @@ export function useCallAssistant(options: {
 
   const clearCallHistory = useCallback(async () => {
     if (!tokenRef.current) return;
-    const res = await fetch('/api/assistant/calls', {
+    const res = await fetch(apiUrl('/api/assistant/calls'), {
       method: 'DELETE',
       headers: { 'x-assistant-token': tokenRef.current },
     });
@@ -649,7 +653,7 @@ export function useCallAssistant(options: {
 
   const pairWithSecret = useCallback(
     async (bridgeSecret: string): Promise<string | null> => {
-      const res = await fetch('/api/assistant/pair', {
+      const res = await fetch(apiUrl('/api/assistant/pair'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ bridgeSecret }),
@@ -674,7 +678,7 @@ export function useCallAssistant(options: {
     if (tokenRef.current) {
       headers['x-assistant-token'] = tokenRef.current;
     }
-    const res = await fetch('/api/assistant/reset-line', {
+    const res = await fetch(apiUrl('/api/assistant/reset-line'), {
       method: 'POST',
       headers,
       body: JSON.stringify({ confirmReset: true }),

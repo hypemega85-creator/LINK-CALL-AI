@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { History, PhoneIncoming, SlidersHorizontal, Sparkles } from 'lucide-react';
+import {
+  History,
+  PhoneCall,
+  PhoneIncoming,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-react';
 import { ActiveAssistantCallView } from './components/ActiveAssistantCallView';
 import { AssistantDashboard } from './components/AssistantDashboard';
 import { AvatarRing } from './components/AvatarRing';
@@ -9,8 +15,11 @@ import { IncomingCallOverlay } from './components/IncomingCallOverlay';
 import { LinkAiLogo } from './components/LinkAiLogo';
 import { SettingsHistorySheet } from './components/SettingsHistorySheet';
 import { VoiceWaveform } from './components/VoiceWaveform';
+import { WhatsAppCallAssistantPanel } from './components/WhatsAppCallAssistantPanel';
 import { SINGLE_FEMALE_VOICE } from './config/defaults';
+import { apiUrl, wsUrl as buildWsUrl } from './config/runtimeConfig';
 import { useCallAssistant } from './utils/useCallAssistant';
+import { useWhatsAppCallAssistant } from './utils/useWhatsAppCallAssistant';
 import type {
   AppSettings,
   CallRecord,
@@ -79,9 +88,9 @@ export default function App() {
 }
 
 function LinkAiApp() {
-  const [workspaceView, setWorkspaceView] = useState<'companion' | 'assistant'>(
-    'companion'
-  );
+  const [workspaceView, setWorkspaceView] = useState<
+    'companion' | 'whatsapp' | 'assistant'
+  >('companion');
   const [status, setStatus] = useState<CallStatus>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isMicMuted, setIsMicMuted] = useState(false);
@@ -471,7 +480,7 @@ function LinkAiApp() {
       if (connectionModeRef.current === 'offline') return;
 
       const baseMemories = loadUserMemories(targetProfileId);
-      void fetch('/api/memory/extract', {
+      void fetch(apiUrl('/api/memory/extract'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -814,9 +823,7 @@ function LinkAiApp() {
 
       teardownSocketOnly();
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/live`;
-      const ws = new WebSocket(wsUrl);
+      const ws = new WebSocket(buildWsUrl('/live'));
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -1200,7 +1207,7 @@ function LinkAiApp() {
       offlineSpeech.setSpeakerEnabled(isSpeakerOnRef.current);
       envAudio.setSpeakerEnabled(isSpeakerOnRef.current);
       audioEngine.setMicMuted(isMicMutedRef.current);
-      void fetch('/api/environment-chatter/warmup', {
+      void fetch(apiUrl('/api/environment-chatter/warmup'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ environmentId: settings.environmentId }),
@@ -1345,7 +1352,7 @@ function LinkAiApp() {
       if (envChanged || envVolChanged) {
         envAudio.setSpeakerEnabled(isSpeakerOnRef.current);
         if (envChanged) {
-          void fetch('/api/environment-chatter/warmup', {
+          void fetch(apiUrl('/api/environment-chatter/warmup'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ environmentId: next.environmentId }),
@@ -1425,7 +1432,7 @@ function LinkAiApp() {
         return;
       }
 
-      const response = await fetch('/api/voice/preview', {
+      const response = await fetch(apiUrl('/api/voice/preview'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1598,6 +1605,20 @@ function LinkAiApp() {
     }
   }, [status, isMicMuted]);
 
+  const isMainCallActive =
+    isCallActive ||
+    assistant.activeCall?.mode === 'ai_handling' ||
+    assistant.activeCall?.mode === 'user_live';
+
+  const whatsappAssistant = useWhatsAppCallAssistant({
+    settings,
+    connectionMode,
+    activeProfileName: activeProfile?.name ?? 'My Profile',
+    userMemories,
+    relationshipState,
+    isMainCallActive,
+  });
+
   const handleAssistantAnswerAi = useCallback(async () => {
     if (isCallActive) {
       await endCall();
@@ -1641,11 +1662,11 @@ function LinkAiApp() {
         </button>
       </header>
 
-      <div className="relative z-10 mx-auto flex w-full max-w-xs shrink-0 items-center justify-center px-4 pt-1 pb-1">
+      <div className="relative z-10 mx-auto flex w-full max-w-sm shrink-0 items-center justify-center px-4 pt-1 pb-1">
         <div
           role="tablist"
           aria-label="LINK-AI mode"
-          className="grid w-full grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-white/[0.04] p-1"
+          className="grid w-full grid-cols-3 gap-1 rounded-xl border border-white/[0.08] bg-white/[0.04] p-1"
         >
           <button
             type="button"
@@ -1665,6 +1686,21 @@ function LinkAiApp() {
           <button
             type="button"
             role="tab"
+            aria-selected={workspaceView === 'whatsapp'}
+            onClick={() => setWorkspaceView('whatsapp')}
+            className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors ${
+              workspaceView === 'whatsapp'
+                ? 'bg-[#8B5CF6] text-white shadow-sm'
+                : 'text-white/65 hover:text-white'
+            }`}
+          >
+            <PhoneCall className="h-3.5 w-3.5" />
+            <span>WhatsApp</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={workspaceView === 'assistant'}
             onClick={() => setWorkspaceView('assistant')}
             className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors ${
@@ -1674,12 +1710,41 @@ function LinkAiApp() {
             }`}
           >
             <PhoneIncoming className="h-3.5 w-3.5" />
-            <span>Call Assistant</span>
+            <span>Assistant</span>
           </button>
         </div>
       </div>
 
-      {workspaceView === 'assistant' ? (
+      {workspaceView === 'whatsapp' ? (
+        <WhatsAppCallAssistantPanel
+          state={whatsappAssistant.state}
+          micPermission={whatsappAssistant.micPermission}
+          activeTransport={whatsappAssistant.activeTransport}
+          feedbackGuardEnabled={whatsappAssistant.feedbackGuardEnabled}
+          listenMode={whatsappAssistant.listenMode}
+          isPttHolding={whatsappAssistant.isPttHolding}
+          audioRoute={whatsappAssistant.audioRoute}
+          outputDevices={whatsappAssistant.outputDevices}
+          selectedSinkId={whatsappAssistant.selectedSinkId}
+          micLevel={whatsappAssistant.micLevel}
+          micContentionDetected={whatsappAssistant.micContentionDetected}
+          errorNotice={whatsappAssistant.errorNotice}
+          onDismissError={whatsappAssistant.dismissError}
+          transcript={whatsappAssistant.transcript}
+          platform={whatsappAssistant.platform}
+          onStart={() => void whatsappAssistant.startAssistant()}
+          onStop={() => void whatsappAssistant.stopAssistant()}
+          onToggleAudioRoute={whatsappAssistant.toggleAudioRoute}
+          onSelectOutputDevice={(id) =>
+            void whatsappAssistant.selectOutputDevice(id)
+          }
+          onToggleFeedbackGuard={whatsappAssistant.toggleFeedbackGuard}
+          onChangeListenMode={whatsappAssistant.updateListenMode}
+          onStartPtt={whatsappAssistant.startPushToTalk}
+          onStopPtt={whatsappAssistant.stopPushToTalk}
+          onClearTranscript={whatsappAssistant.clearTranscript}
+        />
+      ) : workspaceView === 'assistant' ? (
         <AssistantDashboard
           loading={assistant.loading}
           authenticated={assistant.authenticated}
